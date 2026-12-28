@@ -1,10 +1,7 @@
-name: Build Geode Mod
-
+name: Build Auto Deco
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - "**"
+  workflow_dispatch:
 
 jobs:
   build:
@@ -12,29 +9,239 @@ jobs:
       fail-fast: false
       matrix:
         config:
-        - name: Windows
-          os: windows-latest
-
-        - name: macOS
-          os: macos-latest
-
-        - name: iOS
-          os: macos-latest
-          target: iOS
-
-        - name: Android32
-          os: ubuntu-latest
-          target: Android32
-
-        - name: Android64
-          os: ubuntu-latest
-          target: Android64
-
+          - { name: Windows, os: windows-latest }
+          - { name: Android32, os: ubuntu-latest, target: Android32 }
+          - { name: Android64, os: ubuntu-latest, target: Android64 }
     name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
-
     steps:
-      - uses: actions/checkout@v7
+      - name: Write mod files
+        shell: bash
+        run: |
+          mkdir -p src
+          cat > mod.json <<'END_OF_FILE'
+          {
+              "geode": "6.2.0",
+              "gd": { "win": "2.2091", "android": "2.2091", "mac": "2.2091", "ios": "2.2091" },
+              "id": "you.autodeco",
+              "name": "Auto Deco",
+              "version": "v1.0.0",
+              "developer": "You",
+              "description": "Decorate selected blocks in the editor with 30 styles."
+          }
+          END_OF_FILE
+          cat > CMakeLists.txt <<'END_OF_FILE'
+          cmake_minimum_required(VERSION 3.21)
+          set(CMAKE_CXX_STANDARD 23)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+
+          project(AutoDeco VERSION 1.0.0)
+          add_library(${PROJECT_NAME} SHARED src/main.cpp)
+
+          if (NOT DEFINED ENV{GEODE_SDK})
+              message(FATAL_ERROR "GEODE_SDK environment variable is not set")
+          endif()
+          add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
+          setup_geode_mod(${PROJECT_NAME})
+          END_OF_FILE
+          cat > about.md <<'END_OF_FILE'
+          # Auto Deco
+
+          Select blocks in the editor, press Deco, pick a style.
+          END_OF_FILE
+          cat > src/main.cpp <<'END_OF_FILE'
+          #include <Geode/Geode.hpp>
+          #include <Geode/modify/EditorUI.hpp>
+
+          using namespace geode::prelude;
+
+          // Colors: a hue from -180 to 180, or BLACK / WHITE
+          constexpr int BLACK = 999, WHITE = 998;
+          constexpr int RED = 0, ORANGE = 30, YELLOW = 60, GREEN = 120, CYAN = 180,
+                        BLUE = -120, PURPLE = -80, PINK = -40;
+
+          // A rectangle on a 30x30 block, measured from the block's center
+          struct Piece { float x, y, w, h, rot; int color; };
+          using Deco = std::vector<Piece>;
+
+          static void rect(Deco& d, float x, float y, float w, float h, int c, float rot = 0) {
+              d.push_back({x, y, w, h, rot, c});
+          }
+          static void fill(Deco& d, int c) { rect(d, 0, 0, 30, 30, c); }
+          static void frame(Deco& d, float inset, float t, int c) {
+              float e = 15 - inset - t / 2, len = 30 - inset * 2;
+              rect(d, 0, e, len, t, c);  rect(d, 0, -e, len, t, c);
+              rect(d, -e, 0, t, len, c); rect(d, e, 0, t, len, c);
+          }
+          static void corners(Deco& d, float off, float s, int c) {
+              for (int x : {-1, 1}) for (int y : {-1, 1}) rect(d, x * off, y * off, s, s, c);
+          }
+          static void hbars(Deco& d, int n, float t, int c) {
+              for (int i = 0; i < n; i++) rect(d, 0, -15 + 30.f / n * (i + .5f), 30, t, c);
+          }
+          static void vbars(Deco& d, int n, float t, int c) {
+              for (int i = 0; i < n; i++) rect(d, -15 + 30.f / n * (i + .5f), 0, t, 30, c);
+          }
+          static void grid(Deco& d, int n, float s, int c, bool checker = false) {
+              float cell = 30.f / n;
+              for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+                  if (checker && (i + j) % 2) continue;
+                  rect(d, -15 + cell * (i + .5f), -15 + cell * (j + .5f), s, s, c);
+              }
+          }
+          static void cross(Deco& d, float len, float t, float rot, int c) {
+              rect(d, 0, 0, len, t, c, rot);
+              rect(d, 0, 0, t, len, c, rot);
+          }
+
+          static char const* NAMES[30] = {
+              "Neon", "Double", "Tech", "Core", "Diamond",
+              "Checker", "Stripes", "Pillar", "Dots", "Plus",
+              "X Mark", "Bricks", "Grass", "Lava", "Ice",
+              "Gold", "Crate", "Target", "Circuit", "Slime",
+              "Vent", "Window", "Star", "Pixel", "Candy",
+              "Toxic", "Galaxy", "Sunset", "Steel", "Rainbow"
+          };
+
+          static Deco build(int s) {
+              Deco d;
+              fill(d, BLACK);
+              switch (s) {
+                  case 0: frame(d, 0, 2, CYAN); break;
+                  case 1: frame(d, 0, 1.5f, WHITE); frame(d, 4, 1.5f, BLUE); break;
+                  case 2: frame(d, 0, 1.5f, GREEN); corners(d, 9, 4, GREEN); rect(d, 0, 0, 14, 1.5f, GREEN); break;
+                  case 3: frame(d, 0, 2, WHITE); rect(d, 0, 0, 12, 12, RED); break;
+                  case 4: frame(d, 0, 1.5f, PINK); rect(d, 0, 0, 16, 16, PINK, 45); rect(d, 0, 0, 9, 9, BLACK, 45); break;
+                  case 5: grid(d, 4, 7.5f, WHITE, true); break;
+                  case 6: hbars(d, 4, 3, YELLOW); break;
+                  case 7: vbars(d, 3, 4, WHITE); hbars(d, 2, 2, BLACK); break;
+                  case 8: grid(d, 3, 3, CYAN); break;
+                  case 9: frame(d, 0, 1.5f, WHITE); cross(d, 18, 5, 0, WHITE); break;
+                  case 10: frame(d, 0, 2, RED); cross(d, 30, 3, 45, RED); break;
+                  case 11: fill(d, ORANGE); hbars(d, 3, 1.5f, BLACK);
+                      for (float x : {-5.f, 10.f}) rect(d, x, 10, 1.5f, 10, BLACK);
+                      rect(d, 2, 0, 1.5f, 10, BLACK); rect(d, -8, -10, 1.5f, 10, BLACK); break;
+                  case 12: fill(d, ORANGE); rect(d, 0, 11, 30, 8, GREEN);
+                      for (float x : {-10.f, 0.f, 10.f}) rect(d, x, 7, 5, 5, GREEN, 45); break;
+                  case 13: fill(d, RED); rect(d, 0, 12, 30, 6, YELLOW);
+                      rect(d, -7, 0, 6, 6, ORANGE); rect(d, 6, -7, 8, 8, ORANGE); break;
+                  case 14: fill(d, CYAN); frame(d, 0, 2, WHITE); rect(d, -4, 4, 14, 2, WHITE, -45); rect(d, 5, -5, 8, 2, WHITE, -45); break;
+                  case 15: fill(d, YELLOW); frame(d, 0, 2, ORANGE); rect(d, -3, 3, 3, 18, WHITE, 45); break;
+                  case 16: fill(d, ORANGE); frame(d, 0, 4, BLACK); frame(d, 1, 2, ORANGE); rect(d, 0, 0, 30, 3, BLACK, 45); break;
+                  case 17: frame(d, 0, 3, RED); frame(d, 6, 3, WHITE); rect(d, 0, 0, 6, 6, RED); break;
+                  case 18: rect(d, -6, 6, 18, 1.5f, GREEN); rect(d, 3, -1, 1.5f, 14, GREEN); rect(d, 9, -8, 12, 1.5f, GREEN);
+                      rect(d, -13, 6, 5, 5, GREEN); rect(d, 3, 6, 5, 5, GREEN); rect(d, 3, -8, 5, 5, GREEN); break;
+                  case 19: fill(d, GREEN); rect(d, 0, 11, 30, 8, BLACK); rect(d, -9, 4, 5, 10, BLACK); rect(d, 7, 5, 4, 7, BLACK); break;
+                  case 20: frame(d, 0, 2, WHITE); for (float y : {-7.f, 0.f, 7.f}) rect(d, 0, y, 20, 3, WHITE); break;
+                  case 21: fill(d, BLUE); frame(d, 0, 3, WHITE); cross(d, 30, 2, 0, WHITE); break;
+                  case 22: cross(d, 24, 3, 0, YELLOW); cross(d, 16, 3, 45, YELLOW); rect(d, 0, 0, 8, 8, WHITE); break;
+                  case 23: grid(d, 5, 5, PURPLE, true); frame(d, 0, 2, PINK); break;
+                  case 24: fill(d, WHITE); for (float x : {-9.f, 0.f, 9.f}) rect(d, x, 0, 4, x == 0 ? 40 : 24, PINK, 45); break;
+                  case 25: frame(d, 0, 2, GREEN); rect(d, 0, 0, 7, 7, GREEN); rect(d, 0, 8, 6, 6, GREEN, 45);
+                      rect(d, -7, -5, 6, 6, GREEN, 45); rect(d, 7, -5, 6, 6, GREEN, 45); break;
+                  case 26: frame(d, 0, 1.5f, PURPLE); rect(d, -7, 6, 2, 2, WHITE); rect(d, 5, 9, 1.5f, 1.5f, CYAN);
+                      rect(d, 8, -4, 3, 3, PINK, 45); rect(d, -4, -8, 1.5f, 1.5f, WHITE); rect(d, 0, 0, 2.5f, 2.5f, PURPLE); break;
+                  case 27: rect(d, 0, 10, 30, 10, PURPLE); rect(d, 0, 0, 30, 10, PINK); rect(d, 0, -10, 30, 10, ORANGE); break;
+                  case 28: fill(d, WHITE); frame(d, 0, 2, BLACK); corners(d, 10, 3, BLACK); break;
+                  case 29: {
+                      int hues[6] = {RED, ORANGE, YELLOW, GREEN, BLUE, PURPLE};
+                      for (int i = 0; i < 6; i++) rect(d, 0, 12.5f - i * 5, 30, 5, hues[i]);
+                  } break;
+              }
+              return d;
+          }
+
+          static std::string toObjects(GameObject* block, Deco const& deco) {
+              std::string out;
+              float bx = block->getPositionX();
+              float by = block->getPositionY() - 90.f; // editor y is 90 above saved y
+              float sx = block->m_scaleX, sy = block->m_scaleY;
+              int z = 1;
+              for (auto const& p : deco) {
+                  // 211 = plain color square, 121 = no touch, 128/129 = X/Y scale
+                  out += fmt::format("1,211,2,{},3,{},6,{},128,{},129,{},24,5,25,{},20,{},121,1,",
+                      bx + p.x * sx, by + p.y * sy, p.rot,
+                      p.w / 30.f * sx, p.h / 30.f * sy, z++, static_cast<int>(block->m_editorLayer));
+                  if (p.color == BLACK) out += "21,1010;";
+                  else if (p.color == WHITE) out += "21,1011;";
+                  else out += fmt::format("21,1011,41,1,43,{}a1a0a1a1;", p.color);
+              }
+              return out;
+          }
+
+          static void decorate(EditorUI* ui, int style) {
+              std::vector<GameObject*> targets;
+              if (ui->m_selectedObjects && ui->m_selectedObjects->count() > 0) {
+                  for (auto obj : CCArrayExt<GameObject*>(ui->m_selectedObjects)) targets.push_back(obj);
+              } else if (ui->m_selectedObject) {
+                  targets.push_back(ui->m_selectedObject);
+              }
+              if (targets.empty()) {
+                  Notification::create("Select a block first", NotificationIcon::Warning)->show();
+                  return;
+              }
+              if (targets.size() > 200) {
+                  Notification::create("Select 200 blocks or fewer", NotificationIcon::Warning)->show();
+                  return;
+              }
+              auto deco = build(style);
+              std::string objects;
+              for (auto block : targets) objects += toObjects(block, deco);
+              ui->m_editorLayer->createObjectsFromString(objects, false, false);
+              ui->updateButtons();
+              Notification::create("Decorated!", NotificationIcon::Success)->show();
+          }
+
+          class DecoPopup : public Popup {
+              EditorUI* m_ui = nullptr;
+
+              bool init(EditorUI* ui) {
+                  if (!Popup::init(440.f, 280.f)) return false;
+                  m_ui = ui;
+                  this->setTitle("Auto Deco");
+                  for (int i = 0; i < 30; i++) {
+                      auto spr = ButtonSprite::create(NAMES[i], 62, true, "bigFont.fnt", "GJ_button_04.png", 28.f, .6f);
+                      auto btn = CCMenuItemExt::createSpriteExtra(spr, [this, i](CCMenuItemSpriteExtra*) {
+                          auto ui = m_ui;
+                          this->onClose(nullptr);
+                          decorate(ui, i);
+                      });
+                      m_buttonMenu->addChildAtPosition(btn, Anchor::BottomLeft,
+                          ccp(52.f + (i % 5) * 84.f, 222.f - (i / 5) * 38.f));
+                  }
+                  return true;
+              }
+
+          public:
+              static DecoPopup* create(EditorUI* ui) {
+                  auto ret = new DecoPopup();
+                  if (ret->init(ui)) {
+                      ret->autorelease();
+                      return ret;
+                  }
+                  delete ret;
+                  return nullptr;
+              }
+          };
+
+          class $modify(DecoEditorUI, EditorUI) {
+              bool init(LevelEditorLayer* layer) {
+                  if (!EditorUI::init(layer)) return false;
+                  if (auto menu = this->getChildByID("undo-menu")) {
+                      auto spr = ButtonSprite::create("Deco", "goldFont.fnt", "GJ_button_01.png", .8f);
+                      spr->setScale(.6f);
+                      auto btn = CCMenuItemExt::createSpriteExtra(spr, [this](CCMenuItemSpriteExtra*) {
+                          DecoPopup::create(this)->show();
+                      });
+                      btn->setID("auto-deco-button"_spr);
+                      menu->addChild(btn);
+                      menu->updateLayout();
+                  }
+                  return true;
+              }
+          };
+          END_OF_FILE
 
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main
@@ -43,15 +250,13 @@ jobs:
           target: ${{ matrix.config.target }}
 
   package:
-    name: Package builds
+    name: Package
     runs-on: ubuntu-latest
-    needs: ['build']
-
+    needs: [build]
     steps:
       - uses: geode-sdk/build-geode-mod/combine@main
         id: build
-
       - uses: actions/upload-artifact@v7
         with:
-          name: Build Output
+          name: AutoDeco
           path: ${{ steps.build.outputs.build-output }}
